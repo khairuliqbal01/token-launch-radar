@@ -228,16 +228,33 @@
     );
   }
 
+  function multipleContext(row) {
+    var stats = categoryStats(row.category);
+    if (!stats || stats.tokenized_n === 0) return fmtMult(row.model.category_multiple) + ' · global';
+    return fmtMult(row.model.category_multiple) + ' · n=' + stats.tokenized_n;
+  }
+
   function spotlight() {
     var cards = DATA.rows.slice(0, 3).map(function (r) {
       return el('button', { class: 'spot', type: 'button', onclick: function () { openDetail(r.slug); } },
         el('span', { class: 'rank', text: 'RANK ' + r.rank + (r.on_watchlist ? ' · WATCHLIST' : '') }),
         el('span', { class: 'name', text: r.name }),
         el('span', { class: 'value', text: fmtUsd(r.implied_value_usd) }),
-        el('span', { class: 'meta', text: 'TVL ' + fmtUsd(r.tvl_usd) + ' · ' + fmtMult(r.model.category_multiple) + ' · ' + (r.category || 'Uncategorized') })
+        el('span', { class: 'meta', text: 'TVL ' + fmtUsd(r.tvl_usd) + ' · ' + multipleContext(r) + ' · ' + (r.category || 'Uncategorized') })
       );
     });
-    return el('section', { class: 'spotlight', 'aria-label': 'Top three protocols' }, cards);
+    var topCats = DATA.rows.slice(0, 3).map(function (r) { return r.category; });
+    var note = topCats.indexOf('Risk Curators') >= 0
+      ? el('p', { class: 'spot-note', text: 'The top ranks are Risk Curators: their TVL is assets curated for others, not their own. The multiple is shown as measured from the snapshot, shrunk for its single comparable — see the methodology caveat below.' })
+      : null;
+    return el('section', { 'aria-label': 'Top three protocols' },
+      el('div', { class: 'spotlight' }, cards),
+      note
+    );
+  }
+
+  function formulaStrip() {
+    return el('p', { class: 'formula-strip', html: '<b>implied = TVL × category multiple × growth × age × chain</b> — multiple is the trimmed median Mcap/TVL of the category\'s tokenized protocols, shrunk toward the global ' + fmtMult(DATA.global_median) + ' when n &lt; 5, capped at 5x. <b>' + DATA.watchlist_size + '/' + DATA.watchlist_size + ' watchlist · ' + DATA.board_size + ' ranked · every value recomputed in this page.</b>' });
   }
 
   function controls() {
@@ -314,7 +331,7 @@
         el('td', { class: 'num', text: fmtUsd(r.tvl_usd) }),
         el('td', { class: 'num ' + growthClass, text: fmtPct(r.change_7d) }),
         el('td', { class: 'num', text: fmtAge(r.age_days) }),
-        el('td', null, el('span', { class: 'mult-chip', text: fmtMult(r.model.category_multiple) })),
+        el('td', null, el('span', { class: 'mult-chip', title: 'Category multiple used, with the tokenized comparable count behind it', text: multipleContext(r) })),
         el('td', null, el('div', { class: 'implied-cell' },
           el('span', { class: 'num', text: fmtUsd(r.implied_value_usd) }),
           el('div', { class: 'bar', 'aria-hidden': 'true' }, el('i', { style: 'width:' + Math.max(2, Math.round((r.implied_value_usd / max) * 100)) + '%' }))
@@ -460,6 +477,15 @@
       ),
       el('button', { class: 'close', type: 'button', 'aria-label': 'Close details', text: 'Close', onclick: function () { dialog.close(); } })
     ));
+    if (row.farm_plan) {
+      var fp = row.farm_plan;
+      dialog.appendChild(el('div', { class: 'plan-strip', 'aria-label': 'Farm plan total' },
+        el('div', null, el('span', { text: 'Plan total outlay' }), el('b', { class: 'num', text: fmtUsdFull(fp.total_outlay_usd) })),
+        el('div', null, el('span', { text: 'Capital + top-ups' }), el('b', { class: 'num', text: fmtUsdFull(fp.capital_usd + fp.topups_usd) })),
+        el('div', null, el('span', { text: 'Gas (sunk)' }), el('b', { class: 'num', text: '~' + fmtUsdFull(fp.gas_total_usd) })),
+        el('div', null, el('span', { text: 'Hold · active' }), el('b', { class: 'num', text: fp.hold_days + 'd · ' + fp.active_minutes_per_week + 'm/wk' }))
+      ));
+    }
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Implied value breakdown' }),
       el('div', { class: 'equation' },
@@ -480,6 +506,12 @@
           : 'Measured from ' + stats.tokenized_n + ' tokenized ' + stats.category + ' comparables: median ' + fmtMult(stats.median_raw) + ', IQR ' + fmtMult(stats.p25) + ' … ' + fmtMult(stats.p75) + ', range ' + fmtMult(stats.min) + ' … ' + fmtMult(stats.max) + '. Basis: ' + stats.note + '.';
       dialog.appendChild(el('section', { class: 'detail-section' },
         el('h3', { text: 'Why this multiple' }),
+        el('div', { class: 'fact-grid' },
+          el('div', null, el('span', { text: 'Category median (raw)' }), el('b', { class: 'num', text: stats.median_raw === null ? '—' : fmtMult(stats.median_raw) })),
+          el('div', null, el('span', { text: 'Multiple used' }), el('b', { class: 'num', text: fmtMult(stats.multiple_used) })),
+          el('div', null, el('span', { text: 'Global median' }), el('b', { class: 'num', text: fmtMult(DATA.global_median) })),
+          el('div', null, el('span', { text: 'Tokenized comparables' }), el('b', { class: 'num', text: 'n=' + stats.tokenized_n + (stats.tokenized_n > 1 ? ' · IQR ' + fmtMult(stats.p25) + '–' + fmtMult(stats.p75) : '') }))
+        ),
         el('div', { class: 'comp-box' },
           el('p', { text: compText }),
           stats.category === 'Risk Curators' ? el('p', { html: 'Curator TVL is assets curated for others, not the curator\'s own assets; the multiple is shown as measured, with shrinkage, and should be read with that in mind.' }) : null
@@ -488,6 +520,7 @@
     }
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Farm plan' }),
+      row.farm_plan ? el('p', { class: 'plan-line', html: '<b>Total: ' + fmtUsdFull(row.farm_plan.total_outlay_usd) + ' over ' + row.farm_plan.weeks + ' weeks</b> — ' + fmtUsdFull(row.farm_plan.capital_usd) + ' starting capital + ' + fmtUsdFull(row.farm_plan.topups_usd) + ' planned top-ups (both come back on exit) + ~' + fmtUsdFull(row.farm_plan.gas_total_usd) + ' gas (setup, ' + fmtUsdFull(row.farm_plan.gas_per_tx_usd) + '/week, exit; the only sunk cost). About ' + row.farm_plan.active_minutes_per_week + ' active minutes a week, position held ' + row.farm_plan.hold_days + ' days.' }) : null,
       el('ol', { class: 'steps' }, row.farm_steps.map(function (s) {
         var parts = splitStep(s);
         return el('li', null, el('span', { class: 'action', text: parts.action }), parts.cost ? el('span', { class: 'costline', text: parts.cost }) : null);
@@ -526,6 +559,7 @@
     shell.appendChild(header());
     shell.appendChild(hero());
     shell.appendChild(spotlight());
+    if (state.tab === 'board') shell.appendChild(formulaStrip());
     shell.appendChild(controls());
     boardSlot = el('div', { id: 'board-slot' });
     boardSlot.appendChild(state.tab === 'board' ? boardTable() : liveTable());

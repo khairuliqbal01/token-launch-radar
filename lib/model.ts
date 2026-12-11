@@ -72,6 +72,19 @@ export interface BoardRow {
     chain_adjustment: number;
   };
   farm_steps: string[];
+  farm_plan: FarmPlan;
+}
+
+/** The farm plan's arithmetic, computed from the same figures the steps state. */
+export interface FarmPlan {
+  capital_usd: number;
+  topups_usd: number;
+  gas_per_tx_usd: number;
+  gas_total_usd: number;
+  weeks: number;
+  hold_days: number;
+  active_minutes_per_week: number;
+  total_outlay_usd: number;
 }
 
 export interface LiveRow {
@@ -391,11 +404,43 @@ function holdActionFor(p: SnapshotProtocol, hold: number, capital: number): stri
   return `Hold the ${name} position for at least ${hold} days so the activity spans more than one snapshot window, and check the balance weekly.`;
 }
 
+/** New capital the second action adds: a fresh $25 deposit, or none when it only rotates the position. */
+function secondTopupFor(p: SnapshotProtocol): number {
+  const c = (p.category ?? '').toLowerCase();
+  if (c.includes('lend') || c.includes('cdp')) return 0;
+  if (c.includes('dex') || c.includes('liquidity')) return 0;
+  if (c.includes('derivative') || c.includes('basis')) return 0;
+  if (c.includes('prediction')) return 0;
+  return 25;
+}
+
+/** New capital each weekly action adds, matching what weeklyActionFor() tells the farmer to do. */
+function weeklyTopupFor(p: SnapshotProtocol): number {
+  const c = (p.category ?? '').toLowerCase();
+  if (c.includes('prediction')) return 10;
+  if (c.includes('risk curator') || c.includes('capital allocator')) return 25;
+  if (c.includes('liquid staking') || c.includes('liquid restaking') || c.includes('restak') || c.includes('staking pool')) return 25;
+  if (c.includes('rwa')) return 25;
+  if (c.includes('btc')) return 25;
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return 0;
+  if (c.includes('dex') || c.includes('liquidity')) return 0;
+  if (c.includes('yield') || c.includes('farm') || c.includes('leveraged')) return 0;
+  if (c.includes('derivative') || c.includes('perpetual') || c.includes('options') || c.includes('basis')) return 0;
+  if (c.includes('stablecoin') || c.includes('dual-token')) return 0;
+  if (c.includes('chain')) return 0;
+  return 25;
+}
+
 /**
  * A protocol's farm plan: six steps derived from its category, chains, TVL and age.
  * Every step states its cost and its duration; no protocol name is special-cased.
+ * The plan totals are summed from the same capital, gas and top-up figures the
+ * steps state, so the detail view's one-line total can be checked against them:
+ * gas is charged on funding, the core deposit, the second action, each weekly
+ * action, and the exit; capital and top-ups stay the farmer's and come back on
+ * exit, so gas is the only sunk cost.
  */
-export function farmSteps(p: SnapshotProtocol, age: number | null): string[] {
+export function farmPlanFor(p: SnapshotProtocol, age: number | null): { steps: string[]; plan: FarmPlan } {
   const chain = chainOf(p);
   const capital = capitalFor(p);
   const gas = gasFor(chain);
@@ -409,7 +454,21 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): string[] {
     `${holdActionFor(p, hold, capital)} Cost: the $${capital} stays deployed. Time: ${hold} days.`,
     `Before withdrawing, open ${p.name}'s own points or rewards page and claim only through links it publishes; never pay a fee to claim, and log every transaction hash with its date. Cost: about $${gas} of gas to claim or exit. Time: 10 minutes.`,
   ];
-  return steps.map((s) => (s.length > 600 ? `${s.slice(0, 596)}...` : s));
+  const topups = secondTopupFor(p) + weeklyTopupFor(p) * weeks;
+  const gasTotal = gas * (weeks + 4);
+  return {
+    steps: steps.map((s) => (s.length > 600 ? `${s.slice(0, 596)}...` : s)),
+    plan: {
+      capital_usd: capital,
+      topups_usd: topups,
+      gas_per_tx_usd: gas,
+      gas_total_usd: gasTotal,
+      weeks,
+      hold_days: hold,
+      active_minutes_per_week: 10,
+      total_outlay_usd: capital + topups + gasTotal,
+    },
+  };
 }
 
 /** The ranked board: every rankable pre-token protocol, plus any watchlist slug the filter would miss. */
@@ -432,7 +491,9 @@ export function buildBoard(snapshot: Snapshot, stats: CategoryStats[]): BoardRow
     return { p, age, multiple, implied, growth, ageF, chainF };
   });
   scored.sort((a, b) => b.implied - a.implied || bySlugAsc(a.p.slug, b.p.slug));
-  return scored.map((s, i) => ({
+  return scored.map((s, i) => {
+    const farm = farmPlanFor(s.p, s.age);
+    return {
     rank: i + 1,
     slug: s.p.slug,
     name: s.p.name,
@@ -450,8 +511,10 @@ export function buildBoard(snapshot: Snapshot, stats: CategoryStats[]): BoardRow
       age_factor: s.ageF,
       chain_adjustment: s.chainF,
     },
-    farm_steps: farmSteps(s.p, s.age),
-  }));
+    farm_steps: farm.steps,
+    farm_plan: farm.plan,
+    };
+  });
 }
 
 /** Tokenized protocols shown apart from the board, largest market cap first. */
