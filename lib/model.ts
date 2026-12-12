@@ -51,6 +51,8 @@ export interface CategoryStats {
   max: number | null;
   multiple_used: number;
   note: string;
+  /** The largest tokenized comparables behind the median, named so the multiple can be audited. */
+  comparable_names: string[];
 }
 
 export interface BoardRow {
@@ -114,7 +116,7 @@ export interface RadarData {
   live: LiveRow[];
 }
 
-export const MODEL_VERSION = 'radar-2-category-multiples';
+export const MODEL_VERSION = 'radar-3-category-multiples';
 
 const DAY_MS = 86_400_000;
 const MULTIPLE_CAP = 5;
@@ -128,6 +130,8 @@ export class SnapshotError extends Error {
 }
 
 const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
+/** Category evidence is published at six decimals so the page can rebuild each multiple exactly. */
+const round6 = (n: number): number => Math.round(n * 1e6) / 1e6;
 const bySlugAsc = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 /** Median of a numeric list; the list is copied and sorted, never mutated. */
@@ -170,6 +174,7 @@ export function shrinkMultiple(categoryMedian: number, n: number, globalMedian: 
  */
 export function computeCategoryMultiples(snapshot: Snapshot): { globalMedian: number; sampleSize: number; stats: CategoryStats[] } {
   const ratiosByCategory = new Map<string, number[]>();
+  const comparablesByCategory = new Map<string, { name: string; slug: string; ratio: number; mcap: number }[]>();
   const allRatios: number[] = [];
   for (const p of snapshot.protocols) {
     if (p.mcap_usd === null || p.mcap_usd === 0 || p.tvl_usd <= 0) continue;
@@ -179,6 +184,9 @@ export function computeCategoryMultiples(snapshot: Snapshot): { globalMedian: nu
     const list = ratiosByCategory.get(key) ?? [];
     list.push(ratio);
     ratiosByCategory.set(key, list);
+    const comps = comparablesByCategory.get(key) ?? [];
+    comps.push({ name: p.name, slug: p.slug, ratio, mcap: p.mcap_usd });
+    comparablesByCategory.set(key, comps);
   }
   const globalMedian = round4(median(allRatios));
 
@@ -191,6 +199,11 @@ export function computeCategoryMultiples(snapshot: Snapshot): { globalMedian: nu
   const stats: CategoryStats[] = names.map((category) => {
     const ratios = ratiosByCategory.get(category) ?? [];
     const n = ratios.length;
+    const comparableNames = (comparablesByCategory.get(category) ?? [])
+      .slice()
+      .sort((a, b) => b.mcap - a.mcap || bySlugAsc(a.slug, b.slug))
+      .slice(0, 3)
+      .map((c) => `${c.name} (${round4(c.ratio)}x)`);
     if (n === 0) {
       return {
         category,
@@ -202,6 +215,7 @@ export function computeCategoryMultiples(snapshot: Snapshot): { globalMedian: nu
         max: null,
         multiple_used: globalMedian,
         note: 'no tokenized comparable in the snapshot; global median used',
+        comparable_names: comparableNames,
       };
     }
     const med = trimmedMedian(ratios);
@@ -216,13 +230,14 @@ export function computeCategoryMultiples(snapshot: Snapshot): { globalMedian: nu
     return {
       category,
       tokenized_n: n,
-      median_raw: round4(med),
-      p25: round4(percentile(ratios, 0.25)),
-      p75: round4(percentile(ratios, 0.75)),
-      min: round4(Math.min(...ratios)),
-      max: round4(Math.max(...ratios)),
+      median_raw: round6(med),
+      p25: round6(percentile(ratios, 0.25)),
+      p75: round6(percentile(ratios, 0.75)),
+      min: round6(Math.min(...ratios)),
+      max: round6(Math.max(...ratios)),
       multiple_used: used,
       note,
+      comparable_names: comparableNames,
     };
   });
   return { globalMedian, sampleSize: allRatios.length, stats };
@@ -288,6 +303,36 @@ export function isRankable(p: SnapshotProtocol): boolean {
 
 function chainOf(p: SnapshotProtocol): string {
   return p.chains.length > 0 ? p.chains[0]! : 'its main chain';
+}
+
+/** The cheapest-gas chain among the protocol's own chains, so farming does not pay Ethereum prices needlessly. */
+function farmChainFor(p: SnapshotProtocol): string {
+  if (p.chains.length === 0) return 'its main chain';
+  let best = p.chains[0]!;
+  for (const c of p.chains) if (gasFor(c) < gasFor(best)) best = c;
+  return best;
+}
+
+/** Active minutes a week, scaled to how much babysitting the category's position needs. */
+function minutesFor(p: SnapshotProtocol): number {
+  const c = (p.category ?? '').toLowerCase();
+  if (c.includes('derivative') || c.includes('perpetual') || c.includes('options') || c.includes('basis')) return 20;
+  if (c.includes('dex') || c.includes('liquidity')) return 15;
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return 15;
+  if (c.includes('yield') || c.includes('farm') || c.includes('leveraged')) return 15;
+  if (c.includes('prediction')) return 15;
+  if (c.includes('chain')) return 15;
+  return 10;
+}
+
+/** A weekly watch instruction read off the snapshot's own 7-day change, with a stated exit line. */
+function watchClauseFor(p: SnapshotProtocol): string {
+  const ch = p.change_7d;
+  if (ch === null || !Number.isFinite(ch)) return 'The snapshot reports no 7-day change for it, so check its TVL weekly and treat a 15% weekly fall as an exit signal.';
+  const pct = `${ch >= 0 ? '+' : ''}${ch.toFixed(2)}%`;
+  if (ch <= -5) return `Its snapshot TVL fell ${pct} in 7 days: check weekly, and exit if the 7-day fall reaches 15% rather than averaging into a shrinking protocol.`;
+  if (ch >= 5) return `Its snapshot TVL rose ${pct} in 7 days: keep the weekly check anyway, and exit if the 7-day change turns to a 15% fall.`;
+  return `Its snapshot TVL moved ${pct} in 7 days: keep the weekly check, and exit if the 7-day fall reaches 15%.`;
 }
 
 /** Farming capital scaled to the protocol's own size: bigger protocols need a visible position. */
@@ -363,32 +408,33 @@ function coreActionFor(p: SnapshotProtocol, capital: number, chain: string): str
 }
 
 /** A second, different qualifying action, so the wallet shows breadth rather than one deposit. */
-function secondActionFor(p: SnapshotProtocol, chain: string): string {
+function secondActionFor(p: SnapshotProtocol, chain: string, amount: number): string {
   const c = (p.category ?? '').toLowerCase();
   const name = p.name;
+  if (c.includes('risk curator') || c.includes('capital allocator')) return `In week two, split the position across two ${name} vaults: move about $${amount} into a second vault on ${chain} so the wallet holds two curator positions, and note each vault's allocation.`;
   if (c.includes('lend') || c.includes('cdp')) return `In week two, repay and re-supply half the position on ${name} so the wallet shows more than one supply event.`;
-  if (c.includes('dex') || c.includes('liquidity')) return `Swap about $25 through ${name} on ${chain} once a week, alternating the pair direction.`;
+  if (c.includes('dex') || c.includes('liquidity')) return `In week two, move half the LP position into a second ${name} pool on ${chain} so the wallet earns fees from two pools, not one.`;
   if (c.includes('derivative') || c.includes('basis')) return `Close and reopen the ${name} hedge once after two weeks, keeping margin above the liquidation buffer.`;
   if (c.includes('prediction')) return `Settle or sell one ${name} position and open a new market, so the wallet has activity in two periods.`;
-  return `Add a second small deposit of about $25 to ${name} in week two, from the same wallet, on ${chain}.`;
+  return `Add a second small deposit of about $${amount} to ${name} in week two, from the same wallet, on ${chain}.`;
 }
 
 /** The weekly qualifying action for a category: one named action, never a disjunction of options. */
-function weeklyActionFor(p: SnapshotProtocol, chain: string): string {
+function weeklyActionFor(p: SnapshotProtocol, chain: string, amount: number): string {
   const c = (p.category ?? '').toLowerCase();
   const name = p.name;
-  if (c.includes('risk curator') || c.includes('capital allocator')) return `Top up the ${name} vault by about $25 and check the vault's allocation report`;
+  if (c.includes('risk curator') || c.includes('capital allocator')) return `Top up the ${name} vault by about $${amount} and check the vault's allocation report`;
   if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return `Repay a slice of the ${name} borrow and re-borrow it, keeping the health factor above 1.5`;
-  if (c.includes('dex') || c.includes('liquidity')) return `Swap about $25 through ${name} on ${chain}, alternating the pair direction each week`;
+  if (c.includes('dex') || c.includes('liquidity')) return `Swap about $${amount} through ${name} on ${chain}, alternating the pair direction each week`;
   if (c.includes('yield') || c.includes('farm') || c.includes('leveraged')) return `Compound the ${name} strategy rewards back into the position instead of withdrawing them`;
-  if (c.includes('liquid staking') || c.includes('liquid restaking') || c.includes('restak') || c.includes('staking pool')) return `Stake a further $25 through ${name} and delegate or vote with the receipt if the protocol asks`;
+  if (c.includes('liquid staking') || c.includes('liquid restaking') || c.includes('restak') || c.includes('staking pool')) return `Stake a further $${amount} through ${name} and delegate or vote with the receipt if the protocol asks`;
   if (c.includes('derivative') || c.includes('perpetual') || c.includes('options') || c.includes('basis')) return `Roll the ${name} hedge once: close it, reopen it at the new funding rate, and top up margin if funding moved`;
   if (c.includes('prediction')) return `Open one new ${name} market position of about $10 and settle or sell one older position`;
-  if (c.includes('rwa')) return `Mint a further $25 of ${name}'s asset and claim any yield it has accrued`;
-  if (c.includes('stablecoin') || c.includes('dual-token')) return `Mint and redeem about $25 of the ${name} stable asset so the wallet shows both directions`;
+  if (c.includes('rwa')) return `Mint a further $${amount} of ${name}'s asset and claim any yield it has accrued`;
+  if (c.includes('stablecoin') || c.includes('dual-token')) return `Mint and redeem about $${amount} of the ${name} stable asset so the wallet shows both directions`;
   if (c.includes('chain')) return `Make three small transactions in different ${name} apps on ${chain} so the wallet reads as an active user`;
-  if (c.includes('btc')) return `Add about $25 more BTC-side collateral to ${name} and check the position's ratio`;
-  return `Add about $25 to the ${name} position on ${chain} and record the transaction in the farm log`;
+  if (c.includes('btc')) return `Add about $${amount} more BTC-side collateral to ${name} and check the position's ratio`;
+  return `Add about $${amount} to the ${name} position on ${chain} and record the transaction in the farm log`;
 }
 
 /** What holding means for a category: the position state that must survive the hold window. */
@@ -404,35 +450,44 @@ function holdActionFor(p: SnapshotProtocol, hold: number, capital: number): stri
   return `Hold the ${name} position for at least ${hold} days so the activity spans more than one snapshot window, and check the balance weekly.`;
 }
 
-/** New capital the second action adds: a fresh $25 deposit, or none when it only rotates the position. */
-function secondTopupFor(p: SnapshotProtocol): number {
+/** The repeat amount: a tenth of the starting capital, so top-ups scale with the position they grow. */
+function repeatAmountFor(capital: number): number {
+  return Math.max(5, Math.round(capital * 0.1));
+}
+
+/** New capital the second action adds: a fresh deposit, or none when it only rotates the position. */
+function secondTopupFor(p: SnapshotProtocol, capital: number): number {
   const c = (p.category ?? '').toLowerCase();
+  if (c.includes('risk curator') || c.includes('capital allocator')) return 0;
   if (c.includes('lend') || c.includes('cdp')) return 0;
   if (c.includes('dex') || c.includes('liquidity')) return 0;
   if (c.includes('derivative') || c.includes('basis')) return 0;
   if (c.includes('prediction')) return 0;
-  return 25;
+  return repeatAmountFor(capital);
 }
 
 /** New capital each weekly action adds, matching what weeklyActionFor() tells the farmer to do. */
-function weeklyTopupFor(p: SnapshotProtocol): number {
+function weeklyTopupFor(p: SnapshotProtocol, capital: number): number {
   const c = (p.category ?? '').toLowerCase();
   if (c.includes('prediction')) return 10;
-  if (c.includes('risk curator') || c.includes('capital allocator')) return 25;
-  if (c.includes('liquid staking') || c.includes('liquid restaking') || c.includes('restak') || c.includes('staking pool')) return 25;
-  if (c.includes('rwa')) return 25;
-  if (c.includes('btc')) return 25;
+  if (c.includes('risk curator') || c.includes('capital allocator')) return repeatAmountFor(capital);
+  if (c.includes('liquid staking') || c.includes('liquid restaking') || c.includes('restak') || c.includes('staking pool')) return repeatAmountFor(capital);
+  if (c.includes('rwa')) return repeatAmountFor(capital);
+  if (c.includes('btc')) return repeatAmountFor(capital);
   if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return 0;
   if (c.includes('dex') || c.includes('liquidity')) return 0;
   if (c.includes('yield') || c.includes('farm') || c.includes('leveraged')) return 0;
   if (c.includes('derivative') || c.includes('perpetual') || c.includes('options') || c.includes('basis')) return 0;
   if (c.includes('stablecoin') || c.includes('dual-token')) return 0;
   if (c.includes('chain')) return 0;
-  return 25;
+  return repeatAmountFor(capital);
 }
 
 /**
- * A protocol's farm plan: six steps derived from its category, chains, TVL and age.
+ * A protocol's farm plan: six steps derived from its category, chains, TVL, age and 7-day change.
+ * The plan farms on the cheapest-gas chain the protocol runs on, scales its repeat deposits to a
+ * tenth of the starting capital, sets weekly minutes by how much watching the position needs, and
+ * ends the hold step with a watch instruction read off the snapshot's own 7-day change.
  * Every step states its cost and its duration; no protocol name is special-cased.
  * The plan totals are summed from the same capital, gas and top-up figures the
  * steps state, so the detail view's one-line total can be checked against them:
@@ -441,20 +496,23 @@ function weeklyTopupFor(p: SnapshotProtocol): number {
  * exit, so gas is the only sunk cost.
  */
 export function farmPlanFor(p: SnapshotProtocol, age: number | null): { steps: string[]; plan: FarmPlan } {
-  const chain = chainOf(p);
+  const chain = farmChainFor(p);
   const capital = capitalFor(p);
   const gas = gasFor(chain);
   const hold = holdDaysFor(age);
   const weeks = Math.max(2, Math.round(hold / 7));
+  const minutes = minutesFor(p);
+  const repeat = repeatAmountFor(capital);
+  const chainNote = p.chains.length > 1 ? ` (the cheapest-gas chain of its ${p.chains.length} chains)` : '';
   const steps = [
-    `Create a fresh wallet for ${p.name}, fund it with $${capital} plus gas money on ${chain}, and keep the seed phrase offline. Cost: about $${gas} of gas to fund. Time: 10 minutes.`,
+    `Create a fresh wallet for ${p.name}, fund it with $${capital} plus gas money on ${chain}${chainNote}, and keep the seed phrase offline. Cost: about $${gas} of gas to fund. Time: 10 minutes.`,
     `${coreActionFor(p, capital, chain)} Cost: $${capital} of capital plus about $${gas} of gas. Time: 15 minutes to set up.`,
-    `${secondActionFor(p, chain)} Cost: about $${gas} of gas. Time: 10 minutes.`,
-    `${weeklyActionFor(p, chain)}, once a week for ${weeks} weeks. Cost: about $${gas} of gas per week. Time: 10 minutes per week.`,
-    `${holdActionFor(p, hold, capital)} Cost: the $${capital} stays deployed. Time: ${hold} days.`,
+    `${secondActionFor(p, chain, repeat)} Cost: about $${gas} of gas. Time: 10 minutes.`,
+    `${weeklyActionFor(p, chain, repeat)}, once a week for ${weeks} weeks. Cost: about $${gas} of gas per week. Time: ${minutes} minutes per week.`,
+    `${holdActionFor(p, hold, capital)} ${watchClauseFor(p)} Cost: the $${capital} stays deployed. Time: ${hold} days.`,
     `Before withdrawing, open ${p.name}'s own points or rewards page and claim only through links it publishes; never pay a fee to claim, and log every transaction hash with its date. Cost: about $${gas} of gas to claim or exit. Time: 10 minutes.`,
   ];
-  const topups = secondTopupFor(p) + weeklyTopupFor(p) * weeks;
+  const topups = secondTopupFor(p, capital) + weeklyTopupFor(p, capital) * weeks;
   const gasTotal = gas * (weeks + 4);
   return {
     steps: steps.map((s) => (s.length > 600 ? `${s.slice(0, 596)}...` : s)),
@@ -465,7 +523,7 @@ export function farmPlanFor(p: SnapshotProtocol, age: number | null): { steps: s
       gas_total_usd: gasTotal,
       weeks,
       hold_days: hold,
-      active_minutes_per_week: 10,
+      active_minutes_per_week: minutes,
       total_outlay_usd: capital + topups + gasTotal,
     },
   };

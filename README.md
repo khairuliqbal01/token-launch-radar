@@ -35,6 +35,15 @@ token already trades are set aside in a Live token view and used only as
 comparables. Risk Curators carry a stated caveat: their TVL is assets curated
 for others, not their own.
 
+Each row also carries its farm cost on the board itself (total outlay, sunk
+gas, hold length) and its combined growth/age/chain adjustment beside its
+multiple, so cost and ranking logic compare at a glance. The detail view opens
+on the farm plan: six steps derived from the protocol's category, its
+cheapest-gas chain, a capital tier scaled to its TVL, weekly minutes set by
+how much watching the position needs, and a watch instruction read off its
+own 7-day change with a stated exit line. Category evidence names the largest
+tokenized comparables behind each multiple.
+
 ## Run it
 
 Node 22 standard library only; nothing is installed.
