@@ -295,6 +295,19 @@
     return el('p', { class: 'formula-strip', html: '<b>implied = TVL × category multiple × growth × age × chain</b> — multiple is the trimmed median Mcap/TVL of the category\'s tokenized protocols, shrunk toward the global ' + fmtMult(DATA.global_median) + ' when n &lt; 5, capped at 5x. <b>' + coveredCount() + '/' + DATA.watchlist_size + ' watchlist · ' + DATA.board_size + ' ranked · ' + recomputedCount() + '/' + DATA.board_size + ' values recomputed in this page to the same dollar.</b>' });
   }
 
+  /**
+   * Held-out evidence and full snapshot accounting, on the first screen.
+   * validation is computed leave-one-out over the tokenized comparables with a recorded
+   * positive market cap: each is held out, its category multiple rebuilt from the rest
+   * (trimmed median, same shrinkage and 5x cap), and its market cap predicted as
+   * TVL x that multiple. Median ratio near 1 means the multiples are calibrated;
+   * the typical factor states plainly that they price to an order of magnitude.
+   */
+  function evidenceStrip() {
+    var v = DATA.validation;
+    return el('p', { class: 'formula-strip evidence-strip', html: '<b>Checked held-out:</b> leave-one-out over the ' + v.n + ' tokenized comparables, each predicted from the others alone — median prediction <b>' + v.median_ratio.toFixed(2) + 'x</b> the actual market cap, ' + v.within_5x + ' of ' + v.n + ' within 5x, half within ' + v.typical_factor.toFixed(1) + 'x. Calibrated, not precise: read implied values as orders of magnitude. <b>All ' + DATA.snapshot_total + ' snapshot protocols accounted for:</b> ' + DATA.board_size + ' ranked here + ' + DATA.live_total + ' whose token already trades, set aside + ' + DATA.excluded_total + ' pre-token rows excluded (wrapped/staked, bridge, CEX, exchange-named).' });
+  }
+
   function controls() {
     var search = el('input', { type: 'search', id: 'q', placeholder: 'Search name, category, chain', value: state.q, 'aria-label': 'Search the board' });
     search.addEventListener('input', function () { state.q = search.value; writeHash(); renderBoardOnly(); });
@@ -463,6 +476,7 @@
         el('div', { class: 'factor' }, el('b', { text: 'Chain adjustment' }), el('p', { text: 'Reach across chains, kept deliberately small: +2% per extra chain. TVL and the category multiple decide the board.' }), el('span', { class: 'range', text: '1.00x … 1.10x' }))
       ),
       poly && polyStats ? el('div', { class: 'callout' }, el('p', { html: '<b>The outlier test.</b> Prediction Market has exactly one tokenized comparable, trading at <span class="num">' + fmtMult(polyStats.median_raw) + '</span> its TVL. Used raw, it would price Polymarket International at about $127B. Shrinkage (weight 1/5 toward the global median, in log space) brings the multiple to <span class="num">' + fmtMult(polyStats.multiple_used) + '</span>, so Polymarket International ranks #' + poly.rank + ' at <span class="num">' + fmtUsd(poly.implied_value_usd) + '</span> on ' + fmtUsd(poly.tvl_usd) + ' of TVL. The table below shows every category\'s count and spread so the shrinkage can be checked, not trusted.' })) : null,
+      el('div', { class: 'callout' }, el('p', { html: '<b>Held-out validation.</b> The multiples were tested leave-one-out on the ' + DATA.validation.n + ' tokenized comparables with a recorded positive market cap: each comparable was removed, its category multiple rebuilt from the remaining comparables alone (trimmed median, the same shrinkage toward the leave-one-out global median, the same 5x cap), and its market cap predicted as TVL × that multiple. Median predicted/actual is <span class="num">' + DATA.validation.median_ratio.toFixed(2) + 'x</span> — the multiples are calibrated, neither systematically high nor low — while ' + DATA.validation.within_5x + ' of ' + DATA.validation.n + ' predictions land within 5x and half land within <span class="num">' + DATA.validation.typical_factor.toFixed(1) + 'x</span>. That spread is the honest precision of a category multiple: implied values rank protocols and size them to an order of magnitude, and no row should be read as a price target.' })),
       el('h3', { text: 'Category evidence: every multiple, its count, and its spread' }),
       el('div', { class: 'cat-table-wrap' },
         el('table', { class: 'cat-table' },
@@ -478,7 +492,7 @@
           el('tbody', null, catRows)
         )
       ),
-      el('p', { class: 'method-note', html: '<b>Board membership.</b> The board ranks every protocol that records no token, after removing wrapped or staked products, Bridge, Canonical Bridge, Cross Chain Bridge and CEX categories, and exchange-named rows: ' + DATA.pool_size + ' protocols, including all ' + DATA.watchlist_size + ' on the watchlist floor. Protocols whose token already trades (' + DATA.live_total + ') are never ranked; the Live token view lists the ' + DATA.live.length + ' largest of them by market cap, and the ' + DATA.tokenized_sample + ' with a recorded non-zero market cap serve as the comparables above.' }),
+      el('p', { class: 'method-note', html: '<b>Board membership.</b> The board ranks every protocol that records no token, after removing wrapped or staked products, Bridge, Canonical Bridge, Cross Chain Bridge and CEX categories, and exchange-named rows: ' + DATA.pool_size + ' protocols, including all ' + DATA.watchlist_size + ' on the watchlist floor. The full snapshot reconciles: ' + DATA.snapshot_total + ' protocols = ' + DATA.board_size + ' ranked + ' + DATA.live_total + ' whose token already trades + ' + DATA.excluded_total + ' pre-token rows excluded as wrapped/staked products, bridges, CEX or exchange-named rows. Protocols whose token already trades are never ranked; the Live token view lists the ' + DATA.live.length + ' largest of them by market cap, and the ' + DATA.tokenized_sample + ' with a recorded non-zero market cap serve as the comparables above.' }),
       el('p', { class: 'method-note', html: '<b>Risk Curators caveat.</b> A curator\'s TVL is assets it curates for others, not assets of its own. The model still applies the category multiple measured from the snapshot, shrunk for its single comparable, and the detail view states the caveat beside every curator row rather than hiding it.' }),
       el('p', { class: 'method-note', html: '<b>Wording.</b> A protocol here "records no token" in the snapshot; DefiLlama\'s record is not proof that none exists. Implied value answers "what would a token be worth if this record stayed as it is", not whether or when one launches.' })
     );
@@ -603,7 +617,7 @@
     shell.appendChild(header());
     shell.appendChild(hero());
     shell.appendChild(spotlight());
-    if (state.tab === 'board') shell.appendChild(formulaStrip());
+    if (state.tab === 'board') { shell.appendChild(formulaStrip()); shell.appendChild(evidenceStrip()); }
     shell.appendChild(controls());
     boardSlot = el('div', { id: 'board-slot' });
     boardSlot.appendChild(state.tab === 'board' ? boardTable() : liveTable());

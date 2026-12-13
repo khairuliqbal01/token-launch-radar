@@ -35,6 +35,14 @@ token already trades are set aside in a Live token view and used only as
 comparables. Risk Curators carry a stated caveat: their TVL is assets curated
 for others, not their own.
 
+The multiples are also checked held-out: leave-one-out over the 128 tokenized
+comparables with a recorded positive market cap, each predicted from the
+others alone, gives a median prediction of 1.11x the actual market cap, with
+65 of 128 within 5x and half within 4.9x — calibrated, and honestly an
+order-of-magnitude instrument. The cover reconciles the whole snapshot:
+758 = 244 ranked + 416 live-token set aside + 98 pre-token rows excluded
+(wrapped/staked, bridge, CEX, exchange-named).
+
 Each row also carries its farm cost on the board itself (total outlay, sunk
 gas, hold length) and its combined growth/age/chain adjustment beside its
 multiple, so cost and ranking logic compare at a glance. The detail view opens
@@ -62,5 +70,5 @@ a browser; the page runs with no network. Two runs write identical bytes.
 - `main.ts` — entry point: snapshot in, board and dossier out.
 - `lib/model.ts` — category multiples with shrinkage, the board, farm plans.
 - `dashboard/` — the static page (index.html, app.css, app.js).
-- `screenshots/` — board, protocol detail, and filtered views.
+- `screenshots/` — board, protocol detail, filtered, and methodology views.
 - `vendor/makefun-board.ts` — the kit's dossier library.

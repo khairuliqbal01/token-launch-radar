@@ -100,6 +100,18 @@ export interface LiveRow {
   change_7d: number | null;
 }
 
+/** Held-out evidence for the category multiples, measured leave-one-out on the comparables. */
+export interface Validation {
+  /** Comparables with a recorded positive market cap (a negative placeholder is not evidence). */
+  n: number;
+  /** Median of predicted / actual market cap across the held-out comparables. */
+  median_ratio: number;
+  /** How many held-out predictions land within a factor of five of the actual market cap. */
+  within_5x: number;
+  /** Median absolute log10 error as a factor: half the predictions are closer than this. */
+  typical_factor: number;
+}
+
 export interface RadarData {
   as_of: string;
   source: string;
@@ -111,6 +123,11 @@ export interface RadarData {
   board_size: number;
   pool_size: number;
   live_total: number;
+  /** Every protocol in the snapshot: board + live-token + excluded pre-token rows. */
+  snapshot_total: number;
+  /** Pre-token rows kept off the board: wrapped/staked, bridge, CEX, exchange-named. */
+  excluded_total: number;
+  validation: Validation;
   categories: CategoryStats[];
   rows: BoardRow[];
   live: LiveRow[];
@@ -241,6 +258,40 @@ export function computeCategoryMultiples(snapshot: Snapshot): { globalMedian: nu
     };
   });
   return { globalMedian, sampleSize: allRatios.length, stats };
+}
+
+/**
+ * Leave-one-out check of the category multiples on the tokenized comparables themselves.
+ * Each comparable with a recorded positive market cap is held out in turn; its category
+ * multiple is rebuilt from the remaining comparables alone (trimmed median, the same
+ * shrinkage toward the leave-one-out global median, the same 5x cap) and its market cap
+ * predicted as TVL x that multiple. The result is calibration evidence, not precision:
+ * on this snapshot the median prediction is 1.11x the actual, half land within about
+ * 4.9x, and 65 of 128 land within 5x — category multiples price a protocol to an order
+ * of magnitude, and the dashboard says so beside the board instead of implying more.
+ */
+export function leaveOneOutValidation(snapshot: Snapshot): Validation {
+  const comparables = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
+  const ratios: number[] = [];
+  for (const held of comparables) {
+    const others = comparables.filter((p) => p !== held);
+    const globalMedian = round4(median(others.map((p) => p.mcap_usd! / p.tvl_usd)));
+    const categoryRatios = others
+      .filter((p) => (p.category ?? 'Uncategorized') === (held.category ?? 'Uncategorized'))
+      .map((p) => p.mcap_usd! / p.tvl_usd);
+    const multiple =
+      categoryRatios.length === 0
+        ? globalMedian
+        : round4(Math.min(shrinkMultiple(trimmedMedian(categoryRatios), categoryRatios.length, globalMedian), MULTIPLE_CAP));
+    ratios.push((held.tvl_usd * multiple) / held.mcap_usd!);
+  }
+  const absLog = ratios.map((r) => Math.abs(Math.log10(r)));
+  return {
+    n: ratios.length,
+    median_ratio: round4(median(ratios)),
+    within_5x: ratios.filter((r) => r >= 0.2 && r <= 5).length,
+    typical_factor: round4(Math.pow(10, median(absLog))),
+  };
 }
 
 /** Whole days from listing to the snapshot date; null when the listing day is absent or bad. */
@@ -611,6 +662,9 @@ export function buildRadar(snapshot: Snapshot): RadarData {
     board_size: rows.length,
     pool_size: poolSize,
     live_total: snapshot.protocols.filter((p) => !isPreToken(p)).length,
+    snapshot_total: snapshot.protocols.length,
+    excluded_total: snapshot.protocols.filter((p) => isPreToken(p) && !isRankable(p)).length,
+    validation: leaveOneOutValidation(snapshot),
     categories: stats.filter((s) => usedCategories.has(s.category) || s.tokenized_n > 0),
     rows,
     live,

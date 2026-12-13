@@ -194,6 +194,7 @@ td.rank-cell { font-family: var(--mono); font-weight: 650; color: var(--amber); 
 .adj-note { border-left: 3px solid var(--amber); padding: 6px 12px; background: rgba(245, 181, 68, 0.06); border-radius: 0 var(--radius-s) var(--radius-s) 0; color: var(--ink); }
 .formula-strip { margin-top: 12px; padding: 10px 14px; border: 1px solid var(--line-soft); border-left: 3px solid var(--signal); border-radius: 0 var(--radius-s) var(--radius-s) 0; background: var(--bg-2); font-size: 14px; color: var(--muted); }
 .formula-strip b { color: var(--ink); }
+.evidence-strip { border-left-color: var(--amber); margin-top: 8px; }
 .plan-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 16px; }
 .plan-strip div { border: 1px solid var(--signal-dim); border-radius: var(--radius-s); padding: 10px 12px; background: var(--panel); }
 .plan-strip span { display: block; color: var(--muted); font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.05em; }
